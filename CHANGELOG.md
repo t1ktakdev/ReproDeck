@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1 (unreleased)
+
+- Keep up to three candidates per requested file during context ranking. Full match counts, tie order and fallback windows remain unchanged.
+- Filter the Sessions list by title, actual result, state and ID. Use Escape to clear a filter.
+- Reuse relative time formatters and add an opt-in large-repository fixture.
+
 ## 0.3.0 — evidence-first debugging workbench
 
 ### Added
