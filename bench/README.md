@@ -33,3 +33,16 @@ This creates a temporary copy of the auth/cache fixture, runs its three declared
 Add a manifest under `bench/cases/` with a stable ID, fixture generator, expected baseline results, success criterion and required regressions. The bug must be deterministic and the manifest must not reveal its root cause to the participant. Keep the answer key outside the prompt presented to either condition.
 
 For an agent comparison, save both transcripts and receipts, then have an evaluator score the manifest metrics without knowing which condition produced them.
+
+## Local context and SQLite fixture
+
+Run `cargo test -p reprodeck-core --test large_context -- --ignored --nocapture`.
+The test writes 100, 1,500 and 20,001 small Rust files in disposable directories,
+then reports project scan, context selection and SQLite profile write/read times.
+File generation and database setup are outside the timed sections. The final tier
+crosses the 20,000-file scan limit and checks the truncation flag. Each tier
+verifies that the profile round-trips and the snippet budget holds.
+
+The fixture does not run a model, execute project commands or measure the desktop
+UI. Compare medians on the same machine and build profile. Process high-water
+memory includes the fixture and test runner, not just selected text.
