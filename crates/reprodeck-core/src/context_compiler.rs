@@ -83,6 +83,19 @@ struct RankedFile {
     text: String,
 }
 
+// Preserve the same prefix as a stable full sort: highest score first,
+// then path, then discovery order. Empty windows may need fallback candidates.
+fn retain_ranked(ranked: &mut Vec<RankedFile>, item: RankedFile, limit: usize) {
+    let key = (Reverse(item.score), item.path.as_str());
+    let index = ranked.partition_point(|other| (Reverse(other.score), other.path.as_str()) <= key);
+    if index < limit {
+        if ranked.len() == limit {
+            ranked.pop();
+        }
+        ranked.insert(index, item);
+    }
+}
+
 fn should_descend(entry: &DirEntry) -> bool {
     if !entry.file_type().is_dir() {
         return true;
@@ -407,7 +420,9 @@ pub fn compile_context(project_root: &Path, request: &ContextRequest) -> Result<
         .ok_or(ContextCompilerError::NonUtf8Path)?
         .to_string();
     let tokens = tokenize(&request.query);
-    let mut ranked = Vec::new();
+    let max_files = request.max_files.clamp(1, 40);
+    let shortlist = max_files * 3;
+    let mut ranked = Vec::with_capacity(shortlist);
     let mut stats = ContextStats::default();
     let mut file_entries_seen = 0usize;
 
@@ -447,23 +462,24 @@ pub fn compile_context(project_root: &Path, request: &ContextRequest) -> Result<
         };
         let (score, reasons) = rank(&relative, &text, &tokens);
         if score > 0 || tokens.is_empty() {
-            ranked.push(RankedFile {
-                path: relative,
-                score,
-                reasons,
-                text,
-            });
+            stats.files_ranked += 1;
+            retain_ranked(
+                &mut ranked,
+                RankedFile {
+                    path: relative,
+                    score,
+                    reasons,
+                    text,
+                },
+                shortlist,
+            );
         }
     }
-    ranked.sort_by_key(|item| (Reverse(item.score), item.path.clone()));
-    stats.files_ranked = ranked.len();
-
-    let max_files = request.max_files.clamp(1, 40);
     let max_chars = request.max_chars.clamp(4_000, 120_000);
     let per_file = (max_chars / max_files.max(1)).clamp(1_500, 16_000);
     let mut snippets = Vec::new();
     let mut selected_chars = 0usize;
-    for item in ranked.into_iter().take(max_files * 3) {
+    for item in ranked {
         if snippets.len() >= max_files || selected_chars >= max_chars {
             break;
         }
@@ -507,6 +523,51 @@ pub fn compile_context(project_root: &Path, request: &ContextRequest) -> Result<
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn bounded_selection_matches_stable_sort_including_ties() {
+        for limit in [3, 12, 120] {
+            let mut all = Vec::new();
+            let mut kept = Vec::new();
+            for i in 0..1500 {
+                let score = (i * 17 % 13) as i64;
+                let path = format!("src/{}.rs", i * 79 % 41);
+                all.push((Reverse(score), path.clone(), i.to_string()));
+                retain_ranked(
+                    &mut kept,
+                    RankedFile {
+                        score,
+                        path,
+                        text: i.to_string(),
+                        reasons: vec![],
+                    },
+                    limit,
+                );
+                assert!(kept.len() <= limit);
+            }
+            all.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+            let output: Vec<_> = kept
+                .into_iter()
+                .map(|v| (Reverse(v.score), v.path, v.text))
+                .collect();
+            assert_eq!(output, all[..limit]);
+        }
+    }
+
+    #[test]
+    fn counts_all_matches_and_skips_empty_windows_without_growing_the_shortlist() {
+        let dir = tempdir().unwrap();
+        for i in 0..60 {
+            let body = if i < 2 { "" } else { "visible" };
+            fs::write(dir.path().join(format!("file{i:02}.rs")), body).unwrap();
+        }
+        let packet = compile_context(dir.path(), &ContextRequest::bounded("", 2, 4_000)).unwrap();
+        assert_eq!(packet.stats.files_ranked, 60);
+        assert!(packet.stats.packet_truncated);
+        assert_eq!(packet.snippets.len(), 2);
+        assert_eq!(packet.snippets[0].path, "file02.rs");
+        assert_eq!(packet.snippets[1].path, "file03.rs");
+    }
 
     #[test]
     fn ranks_relevant_files_and_excludes_secret_paths() {
